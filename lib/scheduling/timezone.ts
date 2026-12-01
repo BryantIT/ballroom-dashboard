@@ -93,3 +93,13 @@ export function getLocalDateInTimezone(
   const { year, month, day } = formatPartsInZone(date, timeZone);
   return { year, month, day };
 }
+
+// Same as getLocalDateInTimezone but includes hour/minute — used to
+// pre-fill a reschedule form with an appointment's CURRENT date/time in
+// the viewed location's own zone, never the browser's.
+export function getLocalDateTimeInTimezone(
+  date: Date,
+  timeZone: string
+): { year: number; month: number; day: number; hour: number; minute: number } {
+  return formatPartsInZone(date, timeZone);
+}
