@@ -364,6 +364,10 @@ export default async function SchedulePage(props: PageProps<"/dashboard/schedule
             appointments={dayViewAppointments}
             blocks={dayViewBlocks}
             timeZone={selectedLocation.timezone}
+            studioId={studioId}
+            currentUserId={userId}
+            canManageAll={canManageAll}
+            canManageSelf={canManageSelf}
           />
         </CardContent>
       </Card>

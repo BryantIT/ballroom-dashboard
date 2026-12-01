@@ -9,6 +9,14 @@
 // lib/scheduling/blocks.ts's getBlockLabel. This component never applies
 // its own visibility rule on top of that; a null `label` here always
 // means "render the generic fallback", never "go look up who can see it".
+//
+// The one piece of interactivity — AppointmentStatusControl, a "use
+// client" child — still gets its canManage flag computed HERE, from
+// canManageAll/canManageSelf/currentUserId, rather than re-derived in that
+// client component: same "server resolves visibility, client only
+// renders it" split as blocks' getBlockLabel above.
+
+import { AppointmentStatusControl } from "./appointment-status-control";
 
 export type DayViewInstructor = {
   instructorUserId: string;
@@ -43,6 +51,10 @@ type DayViewProps = {
   // IANA timezone of the location being viewed — every displayed time is
   // rendered in it, never the server's/browser's own local zone.
   timeZone: string;
+  studioId: string;
+  currentUserId: string;
+  canManageAll: boolean;
+  canManageSelf: boolean;
 };
 
 // The day view's instructor columns: the UNION of instructors explicitly
@@ -94,7 +106,16 @@ function byStartAt<T extends { startAt: Date }>(items: T[]): T[] {
   return [...items].sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
 }
 
-export function DayView({ instructors, appointments, blocks, timeZone }: DayViewProps) {
+export function DayView({
+  instructors,
+  appointments,
+  blocks,
+  timeZone,
+  studioId,
+  currentUserId,
+  canManageAll,
+  canManageSelf,
+}: DayViewProps) {
   const holidayBlocks = byStartAt(blocks.filter((block) => block.kind === "studio_holiday"));
 
   return (
@@ -155,6 +176,8 @@ export function DayView({ instructors, appointments, blocks, timeZone }: DayView
               {items.map((item) => {
                 if (item.type === "appointment") {
                   const appointment = item.data;
+                  const canManage =
+                    canManageAll || (canManageSelf && appointment.instructorUserId === currentUserId);
                   return (
                     <div
                       key={`appointment-${appointment.id}`}
@@ -164,6 +187,12 @@ export function DayView({ instructors, appointments, blocks, timeZone }: DayView
                       <p className="font-medium">{appointment.studentNames.join(", ")}</p>
                       <p>{appointment.roomName}</p>
                       <p className="opacity-80">{formatRange(appointment.startAt, appointment.endAt, timeZone)}</p>
+                      <AppointmentStatusControl
+                        studioId={studioId}
+                        appointmentId={appointment.id}
+                        status={appointment.status}
+                        canManage={canManage}
+                      />
                     </div>
                   );
                 }
