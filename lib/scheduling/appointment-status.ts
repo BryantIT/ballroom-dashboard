@@ -6,21 +6,17 @@ import { withTenantContext } from "../db/with-tenant-context";
 import { appointments } from "../db/schema";
 import * as schema from "../db/schema";
 import { requireAppointmentPermission } from "./appointments";
+import { LEGAL_TRANSITIONS, type AppointmentTransitionTarget } from "./status-transitions";
 
 type Db = NodePgDatabase<typeof schema>;
 
 export type Appointment = typeof appointments.$inferSelect;
 
-// The statuses a caller may ever ask to transition an appointment INTO.
-// "scheduled" is deliberately excluded — it's only ever the row's initial
-// value (set by createAppointment/createAppointmentSeries), never a
-// destination of a transition.
-export type AppointmentTransitionTarget =
-  | "checked_in"
-  | "completed"
-  | "canceled"
-  | "late_canceled"
-  | "no_show";
+// Re-exported unchanged for existing callers — the type and the legal-
+// transition map themselves now live in status-transitions.ts, a
+// dependency-free module a "use client" component can import too. See
+// that file's header comment for why.
+export type { AppointmentTransitionTarget };
 
 export class IllegalStatusTransitionError extends Error {
   constructor(appointmentId: string, fromStatus: string, toStatus: string) {
@@ -35,32 +31,6 @@ export class AppointmentNotFoundError extends Error {
     this.name = "AppointmentNotFoundError";
   }
 }
-
-// Legal transition map, per BR-04 (references/ballroom_dash_spec_v0_3.md):
-// "scheduled -> checked_in -> completed (check-in optional); alternative
-// terminal outcomes canceled, late_canceled, no_show." Read literally:
-//   - scheduled can reach any of the five outcomes below. canceled/
-//     late_canceled/no_show are alternatives to living out the
-//     scheduled -> checked_in -> completed pipeline.
-//   - checked_in can reach completed (the pipeline's own next step), or
-//     canceled/late_canceled — staff need a way to correct a checked-in
-//     appointment that didn't actually happen (e.g. the lesson was called
-//     off right after check-in). checked_in canNOT reach no_show: no-show
-//     means the student never showed up, which directly contradicts
-//     having already been checked in — definitionally impossible, not
-//     merely discouraged.
-//   - completed, canceled, late_canceled, and no_show are all terminal:
-//     nothing may be transitioned out of them (this is also what makes
-//     "completed -> scheduled" illegal, and more generally guarantees a
-//     terminal appointment's status never changes again).
-const LEGAL_TRANSITIONS: Readonly<Record<string, readonly AppointmentTransitionTarget[]>> = {
-  scheduled: ["checked_in", "completed", "canceled", "late_canceled", "no_show"],
-  checked_in: ["completed", "canceled", "late_canceled"],
-  completed: [],
-  canceled: [],
-  late_canceled: [],
-  no_show: [],
-};
 
 // Transitions one appointment occurrence's status. Every occurrence
 // (whether booked one-off or materialized from a series by

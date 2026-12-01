@@ -1,8 +1,15 @@
 // components/schedule/day-view.test.tsx
 // @vitest-environment jsdom
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import { DayView, buildInstructorColumns } from "./day-view";
+
+// AppointmentStatusControl (rendered inside every appointment block) is a
+// "use client" component that calls next/navigation's useRouter() — same
+// reason as components/room-settings.test.tsx.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 
 afterEach(cleanup);
 
@@ -11,9 +18,18 @@ const instructors = [
   { instructorUserId: "instr-b", name: "Instructor B" },
 ];
 
+// Default viewer context for tests that don't care about the status
+// control's permission gating — most of this file predates that control.
+const viewerProps = {
+  studioId: "studio-1",
+  currentUserId: "viewer-1",
+  canManageAll: true,
+  canManageSelf: true,
+};
+
 describe("DayView", () => {
   test("renders one column per instructor returned for the selected location", () => {
-    render(<DayView instructors={instructors} timeZone="UTC" appointments={[]} blocks={[]} />);
+    render(<DayView instructors={instructors} timeZone="UTC" appointments={[]} blocks={[]} {...viewerProps} />);
     expect(screen.getByTestId("instructor-column-instr-a")).not.toBeNull();
     expect(screen.getByTestId("instructor-column-instr-b")).not.toBeNull();
     expect(screen.getByText("Instructor A")).not.toBeNull();
@@ -36,6 +52,7 @@ describe("DayView", () => {
           },
         ]}
         blocks={[]}
+        {...viewerProps}
       />
     );
 
@@ -63,6 +80,7 @@ describe("DayView", () => {
             endAt: new Date("2026-11-17T00:00:00Z"),
           },
         ]}
+        {...viewerProps}
       />
     );
 
@@ -87,6 +105,7 @@ describe("DayView", () => {
             endAt: new Date("2026-11-17T00:00:00Z"),
           },
         ]}
+        {...viewerProps}
       />
     );
 
@@ -114,6 +133,7 @@ describe("DayView", () => {
             endAt: new Date("2026-11-16T19:00:00Z"),
           },
         ]}
+        {...viewerProps}
       />
     );
 
@@ -138,6 +158,7 @@ describe("DayView", () => {
             endAt: new Date("2026-11-16T19:00:00Z"),
           },
         ]}
+        {...viewerProps}
       />
     );
 
@@ -169,6 +190,7 @@ describe("DayView", () => {
           },
         ]}
         blocks={[]}
+        {...viewerProps}
       />
     );
 
@@ -228,7 +250,9 @@ describe("DayView", () => {
       { instructorUserId: "instr-c", name: "Instructor C" },
     ]);
 
-    render(<DayView instructors={columns} timeZone="UTC" appointments={appointments} blocks={blocks} />);
+    render(
+      <DayView instructors={columns} timeZone="UTC" appointments={appointments} blocks={blocks} {...viewerProps} />
+    );
     const appointment = screen.getByTestId("appointment-appt-unassigned");
     expect(screen.getByTestId("instructor-column-instr-b").contains(appointment)).toBe(true);
   });
@@ -259,12 +283,91 @@ describe("DayView", () => {
   });
 
   test("shows an explanatory empty state when there are no instructor columns", () => {
-    render(<DayView instructors={[]} timeZone="UTC" appointments={[]} blocks={[]} />);
+    render(<DayView instructors={[]} timeZone="UTC" appointments={[]} blocks={[]} {...viewerProps} />);
     expect(screen.getByTestId("day-view-empty").textContent).toMatch(/no instructors assigned to this location/i);
   });
 
   test("does not show the empty state when there are instructor columns", () => {
-    render(<DayView instructors={instructors} timeZone="UTC" appointments={[]} blocks={[]} />);
+    render(<DayView instructors={instructors} timeZone="UTC" appointments={[]} blocks={[]} {...viewerProps} />);
     expect(screen.queryByTestId("day-view-empty")).toBeNull();
+  });
+
+  describe("appointment status control", () => {
+    const appointment = {
+      id: "appt-status",
+      instructorUserId: "instr-a",
+      roomName: "Studio A",
+      studentNames: ["Alex Example"],
+      startAt: new Date("2026-11-16T15:00:00Z"),
+      endAt: new Date("2026-11-16T16:00:00Z"),
+      status: "scheduled",
+    };
+
+    test("shows the status-change control for a manage_all holder, for any instructor's appointment", () => {
+      render(
+        <DayView
+          instructors={instructors}
+          timeZone="UTC"
+          appointments={[appointment]}
+          blocks={[]}
+          studioId="studio-1"
+          currentUserId="someone-else"
+          canManageAll={true}
+          canManageSelf={false}
+        />
+      );
+      const block = screen.getByTestId("appointment-appt-status");
+      expect(block.querySelector('select[aria-label="Change status"]')).not.toBeNull();
+    });
+
+    test("shows the status-change control for a manage_self holder on their OWN appointment", () => {
+      render(
+        <DayView
+          instructors={instructors}
+          timeZone="UTC"
+          appointments={[appointment]}
+          blocks={[]}
+          studioId="studio-1"
+          currentUserId="instr-a"
+          canManageAll={false}
+          canManageSelf={true}
+        />
+      );
+      const block = screen.getByTestId("appointment-appt-status");
+      expect(block.querySelector('select[aria-label="Change status"]')).not.toBeNull();
+    });
+
+    test("hides the status-change control for a manage_self holder on a DIFFERENT instructor's appointment", () => {
+      render(
+        <DayView
+          instructors={instructors}
+          timeZone="UTC"
+          appointments={[appointment]}
+          blocks={[]}
+          studioId="studio-1"
+          currentUserId="someone-else"
+          canManageAll={false}
+          canManageSelf={true}
+        />
+      );
+      const block = screen.getByTestId("appointment-appt-status");
+      expect(block.querySelector('select[aria-label="Change status"]')).toBeNull();
+      expect(block.textContent).toContain("scheduled");
+    });
+
+    test("hides the status-change control for a terminal status even when the viewer can manage it", () => {
+      render(
+        <DayView
+          instructors={instructors}
+          timeZone="UTC"
+          appointments={[{ ...appointment, status: "completed" }]}
+          blocks={[]}
+          {...viewerProps}
+        />
+      );
+      const block = screen.getByTestId("appointment-appt-status");
+      expect(block.querySelector('select[aria-label="Change status"]')).toBeNull();
+      expect(block.textContent).toContain("completed");
+    });
   });
 });
