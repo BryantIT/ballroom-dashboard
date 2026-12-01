@@ -26,9 +26,12 @@ describe("appointment booking", () => {
   let withTenantContext: typeof import("../db/with-tenant-context").withTenantContext;
   let createAppointment: typeof import("./appointments").createAppointment;
   let createAppointmentSeries: typeof import("./appointments").createAppointmentSeries;
+  let rescheduleAppointment: typeof import("./appointments").rescheduleAppointment;
   let CrossInstructorReasonRequiredError: typeof import("./appointments").CrossInstructorReasonRequiredError;
   let StudentNotFoundError: typeof import("./appointments").StudentNotFoundError;
   let InstructorNotFoundError: typeof import("./appointments").InstructorNotFoundError;
+  let AppointmentNotFoundError: typeof import("./appointments").AppointmentNotFoundError;
+  let AppointmentNotReschedulableError: typeof import("./appointments").AppointmentNotReschedulableError;
   let InstructorConflictError: typeof import("./conflicts").InstructorConflictError;
   let RoomConflictError: typeof import("./conflicts").RoomConflictError;
   let RoomLocationMismatchError: typeof import("./conflicts").RoomLocationMismatchError;
@@ -45,9 +48,12 @@ describe("appointment booking", () => {
     ({
       createAppointment,
       createAppointmentSeries,
+      rescheduleAppointment,
       CrossInstructorReasonRequiredError,
       StudentNotFoundError,
       InstructorNotFoundError,
+      AppointmentNotFoundError,
+      AppointmentNotReschedulableError,
     } = await import("./appointments"));
     ({
       InstructorConflictError,
@@ -936,6 +942,200 @@ describe("appointment booking", () => {
       // miss the Monday occurrence entirely.
       expect(result.created[0].startAt.toISOString()).toBe("2024-01-02T06:00:00.000Z");
       expect(result.created[0].endAt.toISOString()).toBe("2024-01-02T07:59:00.000Z");
+    });
+  });
+
+  describe("rescheduleAppointment", () => {
+    test("moves a scheduled appointment to a new, non-conflicting time", async () => {
+      const { db, owner, instructor1, studioId, locationA, roomA } = await createFixture("reschedule-basic");
+      const appointment = await insertAppointmentDirectly(db, studioId, owner.id, {
+        instructorUserId: instructor1.id,
+        locationId: locationA.id,
+        roomId: roomA.id,
+        startAt: new Date("2024-03-04T15:00:00Z"),
+        endAt: new Date("2024-03-04T16:00:00Z"),
+      });
+
+      const newStartAt = new Date("2024-03-04T18:00:00Z");
+      const newEndAt = new Date("2024-03-04T19:00:00Z");
+      const updated = await rescheduleAppointment(owner.id, studioId, appointment.id, newStartAt, newEndAt, db);
+
+      expect(updated.startAt.toISOString()).toBe(newStartAt.toISOString());
+      expect(updated.endAt.toISOString()).toBe(newEndAt.toISOString());
+      // Unchanged.
+      expect(updated.instructorUserId).toBe(instructor1.id);
+      expect(updated.roomId).toBe(roomA.id);
+    });
+
+    test("rejects a move into the same instructor's OTHER appointment, without tripping over its own current slot", async () => {
+      const { db, owner, instructor1, studioId, locationA, roomA } = await createFixture("reschedule-instr-conflict");
+      const moving = await insertAppointmentDirectly(db, studioId, owner.id, {
+        instructorUserId: instructor1.id,
+        locationId: locationA.id,
+        roomId: roomA.id,
+        startAt: new Date("2024-03-04T15:00:00Z"),
+        endAt: new Date("2024-03-04T16:00:00Z"),
+      });
+      await insertAppointmentDirectly(db, studioId, owner.id, {
+        instructorUserId: instructor1.id,
+        locationId: locationA.id,
+        roomId: roomA.id,
+        startAt: new Date("2024-03-04T18:00:00Z"),
+        endAt: new Date("2024-03-04T19:00:00Z"),
+      });
+
+      // A no-op "reschedule" onto its own current slot must NOT throw —
+      // proves excludeAppointmentId is wired through correctly.
+      await expect(
+        rescheduleAppointment(
+          owner.id,
+          studioId,
+          moving.id,
+          new Date("2024-03-04T15:00:00Z"),
+          new Date("2024-03-04T16:00:00Z"),
+          db
+        )
+      ).resolves.toBeDefined();
+
+      // But moving onto the OTHER appointment's slot must throw.
+      await expect(
+        rescheduleAppointment(
+          owner.id,
+          studioId,
+          moving.id,
+          new Date("2024-03-04T18:30:00Z"),
+          new Date("2024-03-04T19:30:00Z"),
+          db
+        )
+      ).rejects.toThrow(InstructorConflictError);
+    });
+
+    test("rejects a move into a room conflict", async () => {
+      const { db, owner, instructor1, instructor2, studioId, locationA, roomA } = await createFixture(
+        "reschedule-room-conflict"
+      );
+      const moving = await insertAppointmentDirectly(db, studioId, owner.id, {
+        instructorUserId: instructor1.id,
+        locationId: locationA.id,
+        roomId: roomA.id,
+        startAt: new Date("2024-03-04T15:00:00Z"),
+        endAt: new Date("2024-03-04T16:00:00Z"),
+      });
+      await insertAppointmentDirectly(db, studioId, owner.id, {
+        instructorUserId: instructor2.id,
+        locationId: locationA.id,
+        roomId: roomA.id,
+        startAt: new Date("2024-03-04T18:00:00Z"),
+        endAt: new Date("2024-03-04T19:00:00Z"),
+      });
+
+      await expect(
+        rescheduleAppointment(
+          owner.id,
+          studioId,
+          moving.id,
+          new Date("2024-03-04T18:30:00Z"),
+          new Date("2024-03-04T19:30:00Z"),
+          db
+        )
+      ).rejects.toThrow(RoomConflictError);
+    });
+
+    test("rejects a move into the instructor's own availability block", async () => {
+      const { db, owner, instructor1, studioId, locationA, roomA } = await createFixture("reschedule-block");
+      const moving = await insertAppointmentDirectly(db, studioId, owner.id, {
+        instructorUserId: instructor1.id,
+        locationId: locationA.id,
+        roomId: roomA.id,
+        startAt: new Date("2024-03-04T15:00:00Z"),
+        endAt: new Date("2024-03-04T16:00:00Z"),
+      });
+      await createBlock(
+        owner.id,
+        studioId,
+        {
+          kind: "personal_time_off",
+          instructorUserId: instructor1.id,
+          startAt: new Date("2024-03-04T18:00:00Z"),
+          endAt: new Date("2024-03-04T19:00:00Z"),
+        },
+        db
+      );
+
+      await expect(
+        rescheduleAppointment(
+          owner.id,
+          studioId,
+          moving.id,
+          new Date("2024-03-04T18:15:00Z"),
+          new Date("2024-03-04T18:45:00Z"),
+          db
+        )
+      ).rejects.toThrow(InstructorUnavailableError);
+    });
+
+    test("rejects rescheduling a terminal (canceled) appointment", async () => {
+      const { db, owner, instructor1, studioId, locationA, roomA } = await createFixture("reschedule-terminal");
+      const appointment = await insertAppointmentDirectly(db, studioId, owner.id, {
+        instructorUserId: instructor1.id,
+        locationId: locationA.id,
+        roomId: roomA.id,
+        startAt: new Date("2024-03-04T15:00:00Z"),
+        endAt: new Date("2024-03-04T16:00:00Z"),
+        status: "canceled",
+      });
+
+      await expect(
+        rescheduleAppointment(
+          owner.id,
+          studioId,
+          appointment.id,
+          new Date("2024-03-04T18:00:00Z"),
+          new Date("2024-03-04T19:00:00Z"),
+          db
+        )
+      ).rejects.toThrow(AppointmentNotReschedulableError);
+    });
+
+    test("throws AppointmentNotFoundError for an appointment id that doesn't exist in this studio", async () => {
+      const { db, owner, studioId } = await createFixture("reschedule-not-found");
+
+      await expect(
+        rescheduleAppointment(
+          owner.id,
+          studioId,
+          "00000000-0000-0000-0000-000000000000",
+          new Date("2024-03-04T18:00:00Z"),
+          new Date("2024-03-04T19:00:00Z"),
+          db
+        )
+      ).rejects.toThrow(AppointmentNotFoundError);
+    });
+
+    test("a staff member without appointments.manage_all cannot reschedule an appointment that isn't their own", async () => {
+      const { db, owner, instructor1, instructor2, studioId, locationA, roomA } = await createFixture(
+        "reschedule-permission"
+      );
+      const appointment = await insertAppointmentDirectly(db, studioId, owner.id, {
+        instructorUserId: instructor1.id,
+        locationId: locationA.id,
+        roomId: roomA.id,
+        startAt: new Date("2024-03-04T15:00:00Z"),
+        endAt: new Date("2024-03-04T16:00:00Z"),
+      });
+
+      // instructor2 only holds appointments.manage_self (the built-in
+      // Instructor role) — not instructor1's own appointment.
+      await expect(
+        rescheduleAppointment(
+          instructor2.id,
+          studioId,
+          appointment.id,
+          new Date("2024-03-04T18:00:00Z"),
+          new Date("2024-03-04T19:00:00Z"),
+          db
+        )
+      ).rejects.toThrow(PermissionDeniedError);
     });
   });
 });

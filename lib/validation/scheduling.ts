@@ -126,3 +126,22 @@ export const transitionAppointmentStatusSchema = z
   .strict();
 
 export type TransitionAppointmentStatusInput = z.infer<typeof transitionAppointmentStatusSchema>;
+
+// --- Phase 3 follow-up: time-only reschedule --------------------------
+//
+// Time-only by design (this follow-up's scope): instructor, room, and
+// location are unchanged. Moving any of those is a bigger feature
+// (would need the same cross-instructor-reason logic as booking) and is
+// deliberately out of scope here.
+export const rescheduleAppointmentSchema = z
+  .object({
+    startAt: z.coerce.date(),
+    endAt: z.coerce.date(),
+  })
+  .strict()
+  .refine((data) => data.startAt < data.endAt, {
+    message: "startAt must be before endAt",
+    path: ["endAt"],
+  });
+
+export type RescheduleAppointmentInput = z.infer<typeof rescheduleAppointmentSchema>;

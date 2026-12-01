@@ -26,6 +26,13 @@ import {
 import { localDateTimeToUtc, getLocalDateInTimezone } from "./blocks";
 import type { CreateAppointmentInput, CreateAppointmentSeriesInput } from "../validation/scheduling";
 
+// Deliberately not imported from lib/scheduling/appointment-status.ts
+// (which has the full legal-transition map): that module imports
+// requireAppointmentPermission FROM this one, so importing back would be
+// circular. Rescheduling only needs this one fact — is the status
+// terminal — never the full transition graph.
+const TERMINAL_APPOINTMENT_STATUSES = ["completed", "canceled", "late_canceled", "no_show"];
+
 type Db = NodePgDatabase<typeof schema>;
 
 export type Appointment = typeof appointments.$inferSelect;
@@ -74,6 +81,30 @@ export class InstructorNotFoundError extends Error {
   constructor(instructorUserId: string) {
     super(`Instructor ${instructorUserId} is not an active member of this studio`);
     this.name = "InstructorNotFoundError";
+  }
+}
+
+// Deliberately a separate class from lib/scheduling/appointment-status.ts's
+// identically-shaped AppointmentNotFoundError, rather than importing
+// theirs — that module already imports requireAppointmentPermission FROM
+// this one, so importing back would be circular. Same duplication
+// convention as StudentNotFoundError above vs. lib/students/notes.ts's.
+export class AppointmentNotFoundError extends Error {
+  constructor(appointmentId: string, studioId: string) {
+    super(`Appointment ${appointmentId} not found in studio ${studioId}`);
+    this.name = "AppointmentNotFoundError";
+  }
+}
+
+// Thrown for a reschedule attempt on an appointment whose status has no
+// legal transitions left (LEGAL_TRANSITIONS[status] is empty) — the same
+// four terminal statuses transitionAppointmentStatus already treats as
+// final. A completed/canceled/late_canceled/no_show appointment's time
+// never changes again, same guarantee as its status.
+export class AppointmentNotReschedulableError extends Error {
+  constructor(appointmentId: string, status: string) {
+    super(`Appointment ${appointmentId} cannot be rescheduled from status "${status}"`);
+    this.name = "AppointmentNotReschedulableError";
   }
 }
 
@@ -243,6 +274,92 @@ export async function createAppointment(
   return withTenantContext(
     { userId, tenantId: studioId },
     (tx) => bookAppointmentCore(tx, studioId, null, input),
+    database
+  );
+}
+
+// Moves one appointment occurrence to a new [startAt, endAt) — time only;
+// instructor, room, and location are unchanged (this follow-up's scope).
+// Permission is checked against the appointment's own instructorUserId
+// (same requireAppointmentPermission split as transitionAppointmentStatus),
+// which isn't known until the row is read, so the read happens first.
+export async function rescheduleAppointment(
+  userId: string,
+  studioId: string,
+  appointmentId: string,
+  startAt: Date,
+  endAt: Date,
+  database?: Db
+): Promise<Appointment> {
+  const [appointment] = await withTenantContext(
+    { userId, tenantId: studioId },
+    (tx) =>
+      tx
+        .select()
+        .from(appointments)
+        .where(and(eq(appointments.id, appointmentId), eq(appointments.studioId, studioId)))
+        .limit(1),
+    database
+  );
+
+  if (!appointment) {
+    throw new AppointmentNotFoundError(appointmentId, studioId);
+  }
+
+  await requireAppointmentPermission(userId, studioId, appointment.instructorUserId, database);
+
+  if (TERMINAL_APPOINTMENT_STATUSES.includes(appointment.status)) {
+    throw new AppointmentNotReschedulableError(appointmentId, appointment.status);
+  }
+
+  return withTenantContext(
+    { userId, tenantId: studioId },
+    async (tx) => {
+      // Same fixed lock order as bookAppointmentCore (instructor, then
+      // room) and the same reason: without it, two concurrent reschedules
+      // (or a reschedule racing a new booking) could both pass their
+      // conflict checks before either commits.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext('instructor:' || ${appointment.instructorUserId})::bigint)`
+      );
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('room:' || ${appointment.roomId})::bigint)`);
+
+      // excludeAppointmentId so this appointment's own current slot never
+      // conflicts with its new one.
+      await checkInstructorConflict(tx, studioId, appointment.instructorUserId, startAt, endAt, appointmentId);
+      await checkRoomConflict(tx, studioId, appointment.roomId, startAt, endAt, appointmentId);
+      await checkAvailabilityBlock(
+        tx,
+        studioId,
+        appointment.instructorUserId,
+        startAt,
+        endAt,
+        appointment.locationId
+      );
+
+      // The WHERE clause re-asserts the status read above, same optimistic-
+      // concurrency guard as transitionAppointmentStatus: if the row's
+      // status moved on (e.g. a concurrent cancel) between the read and
+      // here, this matches zero rows rather than resurrecting a canceled
+      // appointment with a new time.
+      const [updated] = await tx
+        .update(appointments)
+        .set({ startAt, endAt })
+        .where(
+          and(
+            eq(appointments.id, appointmentId),
+            eq(appointments.studioId, studioId),
+            eq(appointments.status, appointment.status)
+          )
+        )
+        .returning();
+
+      if (!updated) {
+        throw new AppointmentNotReschedulableError(appointmentId, appointment.status);
+      }
+
+      return updated;
+    },
     database
   );
 }

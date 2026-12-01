@@ -17,6 +17,7 @@
 // renders it" split as blocks' getBlockLabel above.
 
 import { AppointmentStatusControl } from "./appointment-status-control";
+import { RescheduleControl } from "./reschedule-control";
 
 export type DayViewInstructor = {
   instructorUserId: string;
@@ -191,6 +192,15 @@ export function DayView({
                         studioId={studioId}
                         appointmentId={appointment.id}
                         status={appointment.status}
+                        canManage={canManage}
+                      />
+                      <RescheduleControl
+                        studioId={studioId}
+                        appointmentId={appointment.id}
+                        status={appointment.status}
+                        startAt={appointment.startAt}
+                        endAt={appointment.endAt}
+                        timeZone={timeZone}
                         canManage={canManage}
                       />
                     </div>
