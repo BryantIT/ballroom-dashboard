@@ -370,4 +370,55 @@ describe("DayView", () => {
       expect(block.textContent).toContain("completed");
     });
   });
+
+  describe("reschedule control", () => {
+    const appointment = {
+      id: "appt-reschedule",
+      instructorUserId: "instr-a",
+      roomName: "Studio A",
+      studentNames: ["Alex Example"],
+      startAt: new Date("2026-11-16T15:00:00Z"),
+      endAt: new Date("2026-11-16T16:00:00Z"),
+      status: "scheduled",
+    };
+
+    test("shows the Reschedule toggle when the viewer can manage this appointment", () => {
+      render(
+        <DayView instructors={instructors} timeZone="UTC" appointments={[appointment]} blocks={[]} {...viewerProps} />
+      );
+      const block = screen.getByTestId("appointment-appt-reschedule");
+      expect(block.textContent).toContain("Reschedule");
+    });
+
+    test("hides the Reschedule toggle when the viewer cannot manage this appointment", () => {
+      render(
+        <DayView
+          instructors={instructors}
+          timeZone="UTC"
+          appointments={[appointment]}
+          blocks={[]}
+          studioId="studio-1"
+          currentUserId="someone-else"
+          canManageAll={false}
+          canManageSelf={true}
+        />
+      );
+      const block = screen.getByTestId("appointment-appt-reschedule");
+      expect(block.textContent).not.toContain("Reschedule");
+    });
+
+    test("hides the Reschedule toggle for a terminal status even when the viewer can manage it", () => {
+      render(
+        <DayView
+          instructors={instructors}
+          timeZone="UTC"
+          appointments={[{ ...appointment, status: "canceled" }]}
+          blocks={[]}
+          {...viewerProps}
+        />
+      );
+      const block = screen.getByTestId("appointment-appt-reschedule");
+      expect(block.textContent).not.toContain("Reschedule");
+    });
+  });
 });
